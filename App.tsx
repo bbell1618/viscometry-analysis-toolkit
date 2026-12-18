@@ -1,229 +1,407 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { DEFAULT_SAMPLES, generateFlowCurve, analyzeSample } from './services/rheologyService';
-import { ModelParams, AnalysisResult, TabView } from './types';
-import { FlowCurveChart } from './components/FlowCurveChart';
-import { LogLogChart } from './components/LogLogChart';
-import { AIReport } from './components/AIReport';
+import { useMemo, useState } from 'react'
+import {
+  ChartSpline,
+  Download,
+  FlaskConical,
+  RotateCcw,
+  Shuffle,
+  SlidersHorizontal,
+  Thermometer,
+} from 'lucide-react'
+import { Layout } from './Layout'
+import { Plot } from './Plot'
+import {
+  models,
+  generate,
+  fit,
+  defaults,
+  temperatureSeries,
+  concentrationSeries,
+  csv,
+  type Model,
+  type Fit,
+} from './rheology'
 
-function App() {
-  const [samples, setSamples] = useState<ModelParams[]>(DEFAULT_SAMPLES);
-  const [activeTab, setActiveTab] = useState<TabView>(TabView.DASHBOARD);
-  
-  // Computed Data for Charts
-  const chartData = useMemo(() => {
-    // We need to merge all sample curves into a single array of objects for Recharts
-    // { shearRate: 0.1, 'sample-a': 1.2, 'sample-b': 8.5 ... }
-    const allCurves = samples.map(s => ({
-      id: s.id,
-      data: generateFlowCurve(s)
-    }));
-    
-    // Assume all curves have same shear rates for simplicity
-    if (allCurves.length === 0) return [];
-
-    return allCurves[0].data.map((point, index) => {
-      const mergedPoint: any = { shearRate: point.shearRate };
-      allCurves.forEach(curve => {
-        mergedPoint[curve.id] = curve.data[index].viscosity;
-      });
-      return mergedPoint;
-    });
-  }, [samples]);
-
-  // Computed Analysis Results
-  const analysisResults: AnalysisResult[] = useMemo(() => {
-    return samples.map(s => analyzeSample(s, generateFlowCurve(s)));
-  }, [samples]);
-
-  const updateSampleParam = (id: string, field: keyof ModelParams, value: number) => {
-    setSamples(prev => prev.map(s => 
-      s.id === id ? { ...s, [field]: value } : s
-    ));
-  };
-
+const guide = (
+  <>
+    <h3>Flow curves</h3>
+    <p>
+      Choose the true fluid model and adjust its parameters. Each of 49 log-spaced shear rates
+      receives seeded uniform relative noise. The same seed retains the same perturbations.
+    </p>
+    <h3>Fit quality</h3>
+    <p>
+      All four models minimize squared viscosity errors with bounded parameters. Choose a fit to
+      inspect residuals (measured minus fitted). Smaller RMSE means closer agreement. R² is
+      undefined for constant data. A flexible model can fit noise, so check for residual patterns.
+    </p>
+    <h3>Temperature</h3>
+    <p>
+      An Arrhenius sweep uses a reference viscosity at 25 °C. Positive activation energy lowers
+      viscosity as the sample warms. The calculation uses absolute temperature.
+    </p>
+    <h3>Concentration</h3>
+    <p>
+      At fixed temperature and shear rate, an illustrative protein solution starts at 1 mPa·s and
+      thickens exponentially with concentration. Both sweeps are independent, noise-free
+      illustrations.
+    </p>
+  </>
+)
+const tabs = ['Flow curves', 'Temperature', 'Concentration']
+const labels = ['Shear rate (s⁻¹) · log scale', 'Temperature (°C)', 'Protein concentration (mg/mL)']
+const equations = [
+  'η = μ',
+  'η = K γ̇ⁿ⁻¹',
+  'η = η∞ + (η₀ − η∞) [1 + (λγ̇)²]⁽ⁿ⁻¹⁾⁄²',
+  'η = η∞ + (η₀ − η∞) / [1 + (λγ̇)ᵐ]',
+]
+function Slider({
+  name,
+  value,
+  min,
+  max,
+  step = 1,
+  unit = '',
+  change,
+}: {
+  name: string
+  value: number
+  min: number
+  max: number
+  step?: number
+  unit?: string
+  change: (v: number) => void
+}) {
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Header */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="bg-indigo-600 w-8 h-8 rounded-lg flex items-center justify-center text-white shadow-sm">
-              <i className="fa-solid fa-flask"></i>
-            </div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-              Viscometry Analysis <span className="text-indigo-600">Toolkit</span>
-            </h1>
-          </div>
-          <nav className="flex space-x-4">
-            <button
-              onClick={() => setActiveTab(TabView.DASHBOARD)}
-              className={`px-3 py-2 rounded-md text-sm font-medium transition-colors ${
-                activeTab === TabView.DASHBOARD ? 'bg-indigo-50 text-indigo-700' : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              Dashboard
-            </button>
-            <button
-              onClick={() => setActiveTab(TabView.PYTHON_GUIDE)}
-              className={`px-3 py-2 rounded-md text-sm font-medium transition-colors ${
-                activeTab === TabView.PYTHON_GUIDE ? 'bg-indigo-50 text-indigo-700' : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              Python Implementation
-            </button>
-          </nav>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
-        {activeTab === TabView.DASHBOARD ? (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-            {/* Left Col: Controls & Analysis */}
-            <div className="lg:col-span-4 space-y-6">
-              
-              {/* Sample Controls */}
-              <div className="bg-white rounded-lg shadow-sm border border-slate-200 overflow-hidden">
-                <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex justify-between items-center">
-                  <h2 className="font-semibold text-slate-700">Sample Configuration</h2>
-                  <span className="text-xs text-slate-500 bg-slate-200 px-2 py-0.5 rounded-full">Synthetic Data</span>
-                </div>
-                <div className="p-4 space-y-6">
-                  {samples.map(sample => (
-                    <div key={sample.id} className="border-b border-slate-100 pb-6 last:border-0 last:pb-0">
-                      <div className="flex items-center gap-2 mb-3">
-                        <span className="w-3 h-3 rounded-full" style={{ backgroundColor: sample.color }}></span>
-                        <h3 className="font-medium text-slate-900">{sample.name}</h3>
-                      </div>
-                      
-                      <div className="space-y-4">
-                        <div>
-                          <label className="flex justify-between text-xs text-slate-500 mb-1">
-                            <span>Zero Shear Viscosity (η₀)</span>
-                            <span className="font-mono text-slate-700">{sample.zeroShearViscosity} cP</span>
-                          </label>
-                          <input 
-                            type="range" min="1" max="100" step="1"
-                            value={sample.zeroShearViscosity}
-                            onChange={(e) => updateSampleParam(sample.id, 'zeroShearViscosity', parseFloat(e.target.value))}
-                            className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
-                          />
-                        </div>
-                        <div>
-                          <label className="flex justify-between text-xs text-slate-500 mb-1">
-                            <span>Relaxation Time (λ) - Cluster Proxy</span>
-                            <span className="font-mono text-slate-700">{sample.relaxationTime} s</span>
-                          </label>
-                          <input 
-                            type="range" min="0.01" max="5.0" step="0.01"
-                            value={sample.relaxationTime}
-                            onChange={(e) => updateSampleParam(sample.id, 'relaxationTime', parseFloat(e.target.value))}
-                            className="w-full h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Analysis Results Card */}
-              <div className="bg-white rounded-lg shadow-sm border border-slate-200 overflow-hidden">
-                 <div className="px-4 py-3 bg-slate-50 border-b border-slate-200">
-                  <h2 className="font-semibold text-slate-700">Calculated Metrics</h2>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {analysisResults.map(res => (
-                    <div key={res.sampleId} className="p-4 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: samples.find(s => s.id === res.sampleId)?.color }}></span>
-                        <span className="text-sm font-medium text-slate-700">{res.sampleId.split('-')[1].toUpperCase()}</span>
-                      </div>
-                      <div className="text-right">
-                        <div className="text-xs text-slate-500">Flow Index (n)</div>
-                        <div className={`font-mono font-bold ${res.flowBehaviorIndex < 0.9 ? 'text-amber-600' : 'text-green-600'}`}>
-                          {res.flowBehaviorIndex.toFixed(2)}
-                        </div>
-                        <div className="text-xs text-slate-500 mt-1">Cluster Scale</div>
-                        <div className="font-mono text-slate-700">{res.clusterLengthScale.toFixed(1)}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-            </div>
-
-            {/* Right Col: Visualization */}
-            <div className="lg:col-span-8 space-y-6">
-              <LogLogChart data={chartData} sampleKeys={samples} />
-              <FlowCurveChart data={chartData} sampleKeys={samples} />
-              
-              <AIReport analysisResults={analysisResults} />
-            </div>
-          </div>
-        ) : (
-          <div className="max-w-4xl mx-auto bg-white rounded-lg shadow-sm border border-slate-200 overflow-hidden p-8">
-            <h2 className="text-2xl font-bold text-slate-900 mb-6">Python Toolkit Structure</h2>
-            <p className="text-slate-600 mb-8">
-              This web application is a TypeScript implementation of the requested Python `viscometry-analysis-toolkit`. 
-              Below is the structure of the Python package as originally designed.
-            </p>
-
-            <div className="grid gap-6">
-              <div className="bg-slate-900 rounded-lg p-6 text-slate-200 font-mono text-sm overflow-x-auto">
-                <div className="mb-2 text-slate-400"># Project Structure</div>
-                <pre>{`viscometry-analysis-toolkit/
-  ├── README.md
-  ├── requirements.txt
-  ├── data/
-  │   └── example_viscosity_data.csv
-  ├── notebooks/
-  │   ├── 01_explore_shear_rate_vs_viscosity.ipynb
-  │   └── 02_cluster_length_scale_demo.ipynb
-  ├── src/
-  │   └── visco_tools/
-  │       ├── __init__.py
-  │       ├── io.py
-  │       ├── plotting.py
-  │       └── analysis.py
-  └── tests/
-      └── test_analysis.py`}</pre>
-              </div>
-
-              <div className="space-y-4">
-                 <h3 className="text-lg font-semibold text-slate-800">Key Python Implementations</h3>
-                 
-                 <div className="bg-slate-50 p-4 rounded-md border border-slate-200">
-                    <div className="text-xs font-bold text-slate-500 mb-2 uppercase">src/visco_tools/analysis.py</div>
-                    <code className="block whitespace-pre text-xs text-slate-800 overflow-x-auto font-mono">
-{`import numpy as np
-import pandas as pd
-
-def calculate_flow_behavior_index(shear_rate, viscosity):
-    """
-    Calculates power law index (n) from the slope of log-log plot.
-    n < 1 indicates shear thinning.
-    """
-    log_shear = np.log10(shear_rate)
-    log_visc = np.log10(viscosity)
-    slope, _ = np.polyfit(log_shear, log_visc, 1)
-    return 1 + slope
-
-def estimate_cluster_scale(n, relaxation_time):
-    """
-    Toy metric for cluster size based on shear thinning degree.
-    """
-    return relaxation_time * 10 + (1 - n) * 50`}
-                    </code>
-                 </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </main>
-    </div>
-  );
+    <label>
+      <span className="flex justify-between gap-2">
+        {name}
+        <strong>
+          {value} {unit}
+        </strong>
+      </span>
+      <input
+        type="range"
+        aria-label={name}
+        value={value}
+        min={min}
+        max={max}
+        step={step}
+        onChange={(e) => change(+e.target.value)}
+      />
+    </label>
+  )
+}
+function parameters(f: Fit) {
+  const { low, high, index, time } = f.params
+  const fmt = (n: number) => Number(n.toPrecision(4))
+  if (f.model === 'Newtonian') return 'μ = ' + fmt(low) + ' mPa·s'
+  if (f.model === 'Power law') return 'K = ' + fmt(low) + ' mPa·sⁿ  ·  n = ' + fmt(index)
+  return (
+    'η₀ = ' +
+    fmt(low) +
+    '  ·  η∞ = ' +
+    fmt(high) +
+    ' mPa·s  ·  λ = ' +
+    fmt(time) +
+    ' s  ·  ' +
+    (f.model === 'Cross' ? 'm' : 'n') +
+    ' = ' +
+    fmt(index)
+  )
+}
+function score(f: Fit) {
+  return f.r2 === null ? 'N/A' : f.r2.toFixed(4)
 }
 
-export default App;
+export default function App() {
+  const [tab, view] = useState(0)
+  const [model, source] = useState<Model>('Carreau')
+  const [selected, inspect] = useState<Model>('Carreau')
+  const [params, set] = useState(defaults)
+  const [noise, level] = useState(4)
+  const [seed, reseed] = useState(42)
+  const [energy, heat] = useState(22)
+  const [reference, ref] = useState(40)
+  const [coefficient, thicken] = useState(0.02)
+  function choose(m: Model) {
+    source(m)
+    inspect(m)
+  }
+  const flow = useMemo(() => generate(model, params, noise, seed), [model, params, noise, seed])
+  const fits = useMemo(() => models.map((m) => fit(flow, m)), [flow])
+  const active = tab === 0 ? fits[models.indexOf(selected)] : undefined
+  const data =
+    tab === 0
+      ? flow
+      : tab === 1
+        ? temperatureSeries(reference, energy)
+        : concentrationSeries(coefficient)
+  const rows = active
+    ? [
+        ['shear_rate_s^-1', 'observed_mPa_s', selected + '_mPa_s', 'residual_mPa_s'],
+        ...active.points.map((d) => [d.x, d.y, d.predicted, d.residual]),
+      ]
+    : [
+        [tab === 1 ? 'temperature_C' : 'protein_mg_mL', 'viscosity_mPa_s'],
+        ...data.map((d) => [d.x, d.y]),
+      ]
+  const plateau = model === 'Carreau' || model === 'Cross'
+  function reset() {
+    if (tab === 0) {
+      set(defaults)
+      level(4)
+      reseed(42)
+      choose('Carreau')
+    } else if (tab === 1) {
+      heat(22)
+      ref(40)
+    } else thicken(0.02)
+  }
+  return (
+    <Layout
+      guide={guide}
+      nav={
+        <>
+          {[ChartSpline, Thermometer, FlaskConical].map((Icon, i) => (
+            <button key={i} aria-pressed={i === tab} onClick={() => view(i)}>
+              <Icon />
+              {tabs[i]}
+            </button>
+          ))}
+        </>
+      }
+    >
+      <div className="intro">
+        <div>
+          <h1>
+            {['Viscosity explorer', 'Temperature sweep', 'Protein concentration series'][tab]}
+          </h1>
+          <p>
+            {
+              [
+                'Generate a shear-rate sweep and compare four viscosity models.',
+                'Explore how activation energy changes viscosity from 5 to 55 °C.',
+                'See how a synthetic protein solution thickens at 25 °C.',
+              ][tab]
+            }
+          </p>
+        </div>
+        <div className="flex gap-3">
+          <button className="secondary" onClick={reset}>
+            <RotateCcw />
+            Reset
+          </button>
+          <a
+            className="primary"
+            href={'data:text/csv;charset=utf-8,' + encodeURIComponent(csv(rows))}
+            download={['flow', 'temperature', 'protein'][tab] + '.csv'}
+          >
+            <Download />
+            Export CSV
+          </a>
+        </div>
+      </div>
+      <div className="workspace">
+        <section className="panel controls">
+          <h2 className="flex items-center gap-3">
+            <SlidersHorizontal size={18} />
+            {tab ? 'Sweep settings' : 'Sample settings'}
+          </h2>
+          {tab === 0 ? (
+            <>
+              <label>
+                Fluid model
+                <select value={model} onChange={(e) => choose(e.target.value as Model)}>
+                  {models.map((m) => (
+                    <option key={m}>{m}</option>
+                  ))}
+                </select>
+              </label>
+              <div className="formula">{equations[models.indexOf(model)]}</div>
+              <Slider
+                name={
+                  plateau
+                    ? 'Zero-shear viscosity · η₀'
+                    : model === 'Newtonian'
+                      ? 'Viscosity · μ'
+                      : 'Consistency · K'
+                }
+                min={30}
+                max={300}
+                value={params.low}
+                change={(low) => set({ ...params, low })}
+                unit={model === 'Power law' ? 'mPa·sⁿ' : 'mPa·s'}
+              />
+              {plateau && (
+                <>
+                  <Slider
+                    name="High-shear limit · η∞"
+                    min={1}
+                    max={25}
+                    value={params.high}
+                    change={(high) => set({ ...params, high })}
+                    unit="mPa·s"
+                  />
+                  <Slider
+                    name="Relaxation time · λ"
+                    min={0.1}
+                    max={5}
+                    step={0.1}
+                    value={params.time}
+                    change={(time) => set({ ...params, time })}
+                    unit="s"
+                  />
+                </>
+              )}
+              {model !== 'Newtonian' && (
+                <Slider
+                  name={model === 'Cross' ? 'Cross exponent · m' : 'Flow index · n'}
+                  min={0.1}
+                  max={0.95}
+                  step={0.01}
+                  value={params.index}
+                  change={(index) => set({ ...params, index })}
+                />
+              )}
+              <div className="border-t border-slate-200 pt-5">
+                <Slider
+                  name="Noise amplitude"
+                  min={0}
+                  max={20}
+                  value={noise}
+                  change={level}
+                  unit="%"
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <p>Seed {seed}</p>
+                <button className="secondary" onClick={() => reseed(seed + 1)}>
+                  <Shuffle />
+                  New sample
+                </button>
+              </div>
+            </>
+          ) : tab === 1 ? (
+            <>
+              <div className="formula">η = ηᵣ exp[(Eₐ/R)(1/T − 1/Tᵣ)]</div>
+              <Slider
+                name="Viscosity at 25 °C"
+                min={1}
+                max={120}
+                value={reference}
+                change={ref}
+                unit="mPa·s"
+              />
+              <Slider
+                name="Activation energy"
+                min={5}
+                max={60}
+                value={energy}
+                change={heat}
+                unit="kJ/mol"
+              />
+              <p>Shear rate held at 10 s⁻¹. The reference temperature is 298.15 K.</p>
+            </>
+          ) : (
+            <>
+              <div className="formula">η = ηₛ exp(kc)</div>
+              <Slider
+                name="Coefficient · k"
+                min={0.005}
+                max={0.03}
+                step={0.001}
+                value={coefficient}
+                change={thicken}
+                unit="mL/mg"
+              />
+              <p>
+                At 10 s⁻¹, the solvent viscosity is 1 mPa·s. Each 10 mg/mL step multiplies viscosity
+                by {Math.exp(10 * coefficient).toFixed(3)}.
+              </p>
+            </>
+          )}
+        </section>
+        <section className="panel chart">
+          <div className="flex items-center flex-wrap justify-between gap-3">
+            <h2>{['Flow curve', 'Arrhenius curve', 'Protein solution'][tab]}</h2>
+            {active && (
+              <label className="flex items-center gap-3 whitespace-nowrap">
+                Fit model
+                <select value={selected} onChange={(e) => inspect(e.target.value as Model)}>
+                  {models.map((m) => (
+                    <option key={m}>{m}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+          <div className="legend">
+            <span>Viscosity (mPa·s)</span>
+            {active && (
+              <>
+                <span className="samples">Samples (49)</span>
+                <span className="fit">{selected} fit</span>
+              </>
+            )}
+          </div>
+          <Plot key={tab} data={data} fit={active} label={labels[tab]} />
+          {active && (
+            <div className="summary" aria-live="polite">
+              <span>
+                <b>R²</b> {score(active)}
+              </span>
+              <span>
+                <b>RMSE</b> {active.rmse.toFixed(3)} mPa·s
+              </span>
+            </div>
+          )}
+        </section>
+      </div>
+      {active && (
+        <section className="panel mt-5">
+          <h2>Model comparison</h2>
+          <div className="fits">
+            {fits.map((f) => (
+              <button
+                key={f.model}
+                aria-pressed={selected === f.model}
+                onClick={() => inspect(f.model)}
+              >
+                <strong>{f.model}</strong>
+                <span>
+                  R² {score(f)} · RMSE {f.rmse.toFixed(2)} mPa·s
+                </span>
+                <span>{parameters(f)}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+      <details className="panel mt-5">
+        <summary>Data table · {data.length} points</summary>
+        <div className="overflow-auto">
+          <table>
+            <thead>
+              <tr>
+                {rows[0].map((c) => (
+                  <th key={c}>{c}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(1).map((row, i) => (
+                <tr key={i}>
+                  {row.map((v, j) => (
+                    <td key={j}>{+Number(v).toPrecision(6)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </Layout>
+  )
+}
